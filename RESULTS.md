@@ -122,7 +122,7 @@ profiles, engine caching): 4.8× faster than default TensorRT, 6% faster than Py
 **Hardware / software**
 - GPU: NVIDIA Tesla T4, 15 GB, compute capability 7.5 (Turing). Driver 580.82.07, CUDA 13.0
 - Python 3.13, onnxruntime-gpu 1.32.0 (built for CUDA 13.0), TensorRT 10 (`tensorrt-cu13==10.*`)
-- vLLM: - vLLM 0.34.0
+- vLLM 0.34.0
 - Colab can assign a different T4 per session, so only compare numbers from the same run.
 
 **T4 limitations that affect every number below**
@@ -154,7 +154,7 @@ time (see step 05). Next: ORT profiling plus `onnxruntime.transformers.optimizer
 
 | Configuration | p50 | p99 | Startup |
 |---|---:|---:|---:|
-| TensorRT, default provider options | 996 ms | 1,114 ms | engine built lazily during warmup |
+| TensorRT, default provider options | 996 ms (earlier session; 999 ms in the session of the 208 ms rerun) | 1,114 ms | engine built lazily during warmup |
 | **TensorRT, `trt_fp16_enable` + min/opt/max shape profiles (1/8/16)** | **242 ms** | **244 ms** | **152 s engine build at session creation** |
 | ORT CUDA (same script) | 460 ms | 467 ms | 0.4 s |
 | PyTorch CUDA (main script, same session) | 203 ms | 208 ms | n/a |
