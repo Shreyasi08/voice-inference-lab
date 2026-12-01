@@ -234,6 +234,16 @@ def main():
     # --- ONNX Runtime, one session per execution provider --------------------
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    have = ort.get_available_providers()
+    if args.fp16 and not {"CUDAExecutionProvider", "TensorrtExecutionProvider"} & set(have):
+        # fp16 skips the CPU row below, so without a GPU provider every ORT row is skipped and
+        # only the torch row prints. Usually the CPU `onnxruntime` package is hiding onnxruntime-gpu.
+        print(f"WARNING: --fp16 is set but ONNX Runtime has no CUDA or TensorRT provider, so no ORT rows "
+              f"will be benchmarked. Available providers: {have}. This usually means the CPU `onnxruntime` "
+              f"package is installed next to (and hiding) onnxruntime-gpu. Fix: "
+              f"`pip uninstall -y onnxruntime onnxruntime-gpu && pip install onnxruntime-gpu`, "
+              f"then restart Python (on Colab: Runtime > Restart session). See the README's GPU setup notes.",
+              file=sys.stderr)
     for providers in available_providers(args.coreml, n_mels, args.batch, args.trt_fp16):
         if args.fp16 and providers == ["CPUExecutionProvider"]:
             continue

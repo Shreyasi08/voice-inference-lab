@@ -115,6 +115,10 @@ a static batch, which rules out dynamic batching unless you keep one compiled mo
 
 ## GPU results: Google Colab, Tesla T4 (2026-12-01)
 
+**Resume summary:** Tuned Whisper encoder inference on a T4 with ONNX Runtime + TensorRT (fp16, optimization
+profiles, engine caching): 4.8× faster than default TensorRT, 6% faster than PyTorch, cold start reduced from
+152 s to 1.7 s.
+
 **Hardware / software**
 - GPU: NVIDIA Tesla T4, 15 GB, compute capability 7.5 (Turing). Driver 580.82.07, CUDA 13.0
 - Python 3.13, onnxruntime-gpu 1.32.0 (built for CUDA 13.0), TensorRT 10 (`tensorrt-cu13==10.*`)
@@ -158,13 +162,33 @@ time (see step 05). Next: ORT profiling plus `onnxruntime.transformers.optimizer
 - **Enabling fp16 and shape profiles made TensorRT 4.1× faster** (996 → 242 ms), and 1.9× faster than ORT CUDA.
   With default options, ORT's TensorRT provider leaves fp16 off, and the engine build is hidden inside
   the first request.
-- **TensorRT was still about 20% slower than PyTorch on the T4.** The TensorRT benchmark includes
-  host↔device copies (`sess.run`) and the PyTorch number doesn't, but that accounts for only a few ms.
-  PyTorch's fused attention kernel for sm75 is likely the difference.
+- **TensorRT vs PyTorch:** this run measured the two differently. See "Rerun with the fixed script" below,
+  where every backend is measured the same way.
 - **Cold start: a 152 s engine build.** In production, build engines at deploy time and load them from the
-  engine cache (`trt_engine_cache_enable`); never build on a live request. Cached reload time: not yet measured.
+  engine cache (`trt_engine_cache_enable`); never build on a live request. Loading the cached engine takes
+  1.7 s (see the rerun below).
 - **Numerical check:** max abs error vs PyTorch was 0.3–1.0 in fp16. Relative error / cosine similarity
   still to be added.
+
+**Rerun with the fixed script**
+
+`export_whisper_encoder.py --fp16 --batch 8` on the same T4. All backends use IO binding, so data stays on the GPU.
+
+| Backend | p50 | p99 | Load | Cosine vs torch | Max rel err |
+|---|---:|---:|---:|---:|---:|
+| **ORT TensorRT (fp16, shape profiles 1/8/16, engine cache)** | **208 ms** | **214 ms** | 1.7 s (cached engine) | 0.999968 | 0.1 |
+| PyTorch CUDA | 221 ms | 226 ms | n/a | reference | n/a |
+| ORT CUDA | 392 ms | 401 ms | 0.1 s | 0.999996 | 0.011 |
+
+- **With the same measurement method for all backends, TensorRT is 6% faster than PyTorch and 1.9× faster
+  than ORT CUDA.** Tuning (fp16 + shape profiles) took TensorRT from 999 ms to 208 ms (4.8×).
+- **The earlier "TensorRT about 20% slower than PyTorch" came from `trt_bench.py`,** which used `sess.run`
+  and so included host↔device copies that the PyTorch number didn't. Lesson: compare backends with the same
+  measurement method.
+- **Cold start: 152 s engine build → 1.7 s loading the cached engine.** The 1.7 s run reused the engine that
+  `trt_bench.py` had saved to `artifacts/trt_cache` (same model and shape profiles).
+- **Numerical parity: cosine similarity ≥ 0.99997 vs PyTorch for both ORT backends.** TensorRT has a larger
+  max relative error (0.1 vs 0.011), as expected from fp16 kernels with different rounding.
 
 **Getting TensorRT to load on Colab (a dependency-matching lesson)**
 1. `onnxruntime` (CPU) and `onnxruntime-gpu` were both installed; the CPU one hid the CUDA provider.
@@ -175,6 +199,11 @@ time (see step 05). Next: ORT profiling plus `onnxruntime.transformers.optimizer
    `export LD_LIBRARY_PATH=.../tensorrt_libs:$LD_LIBRARY_PATH` before launching Python.
 4. Bug found in our script: when TensorRT failed to load, ORT silently fell back to CUDA, and our
    table still labelled the row "ort-Tensorrt". Fix: label rows with `sess.get_providers()[0]`.
+5. After `pip install vllm -r requirements.txt`, CPU `onnxruntime` was installed again, and ORT showed no CUDA
+   provider (the script then silently skipped all ORT rows). Cause: `kokoro-onnx` (step 04's TTS, then
+   still in `requirements.txt`) requires `onnxruntime>=1.20.1`. Fix: `kokoro-onnx` moved to
+   `requirements-tts.txt`, so `requirements.txt` no longer pulls in the CPU package. After installing
+   `requirements-tts.txt`, uninstall both onnxruntime packages and reinstall `onnxruntime-gpu`.
 
 ---
 
@@ -226,7 +255,7 @@ About 216 ms GPU time per forward pass (PyTorch Profiler, 3 profiled steps).
 
 ### Not yet measured
 - Step 04 (voice agent with real vLLM on GPU): time-to-first-audio, broken down into STT / LLM TTFT / first TTS sentence.
-- Step 01: end-to-end Whisper (01b) on CUDA; encoder at batch 1 vs 16; TensorRT engine-cache reload time; ORT with attention fusion.
+- Step 01: end-to-end Whisper (01b) on CUDA; encoder at batch 1 vs 16; ORT with attention fusion.
 - Step 02: HF `generate` vs vLLM offline throughput; prefix caching off vs on.
 - Step 03: batcher sweep with the encoder on CUDA (where batching should pay off).
 - Step 05: torch.compile profile; batch 1 vs 8.

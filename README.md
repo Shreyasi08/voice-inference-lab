@@ -53,9 +53,13 @@ starts, because the loader reads it only at process start:
 ```bash
 export LD_LIBRARY_PATH="$(python -c 'import site; print(site.getsitepackages()[0])')/tensorrt_libs:$LD_LIBRARY_PATH"
 ```
-In a Colab notebook, `%env` or `os.environ` inside the running kernel is too late. Put it on the command instead:
-`!LD_LIBRARY_PATH=/usr/local/lib/python3.X/dist-packages/tensorrt_libs:$LD_LIBRARY_PATH python 01_onnx/export_whisper_encoder.py --fp16`
-(replace `3.X` with the version `python --version` shows).
+In a Colab notebook, `%env` or `os.environ` inside the running kernel is too late. Each `!` line runs in its own
+shell, so put the `export` and the command on the same line, joined with `&&`. This finds `tensorrt_libs`
+automatically, whatever the Python version, and is the form that worked on Colab:
+```python
+!export LD_LIBRARY_PATH=$(python -c "import tensorrt_libs, os; print(os.path.dirname(tensorrt_libs.__file__))"):$LD_LIBRARY_PATH && python 01_onnx/export_whisper_encoder.py --model openai/whisper-small --fp16 --batch 8
+```
+`--batch 8` matches the T4 numbers in [RESULTS.md](RESULTS.md); the script's default is batch 1.
 
 Optional TTS for step 4 (Kokoro, about 300 MB of model files). On a GPU box, redo setup note 1 above
 after installing it. `make kokoro` runs all three commands.
