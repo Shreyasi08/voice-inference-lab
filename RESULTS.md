@@ -247,10 +247,42 @@ same 4 s question.
   reached audio in 654 ms, long first sentences in about 1.4 s.
 - **Next:** chunk at the first clause, run TTS on the GPU, and warm up the LLM at startup. All three are now
   in `04_voice_agent/server.py`, which also reports TTFA split into `stt_ms`, `llm_first_sentence_ms` and
-  `tts_first_ms`; they still need a T4 rerun.
+  `tts_first_ms`; measured in the rerun below.
 
 **Note:** STT uses PyTorch, not ONNX, because optimum-onnx 0.1.0 needs transformers 4.57 while vLLM 0.34 needs
 ≥5.16, so they can't share an environment.
+
+**Rerun with the new server** (first-clause chunking, LLM warmup at startup, Kokoro on `CUDAExecutionProvider`
+confirmed in `agent.log`), 10 turns
+
+| Metric | p50 | p95 | p99 |
+|---|---:|---:|---:|
+| `stt_ms` | 196 | 236 | 238 |
+| `llm_first_sentence_ms` | 91 | 368 | 457 |
+| `tts_first_ms` | 408 | 585 | 604 |
+| **`time_to_first_audio_ms`** | **679** | **1,125** | **1,243** |
+| `total_ms` | 1,495 | 1,962 | 2,085 |
+
+- **Before → after: time to first audio p50 1,325 → 679 ms (1.95×), p99 2,792 → 1,243 ms.**
+- **Turn 0's LLM first token came 42 ms after STT:** the warmup removed the cold start.
+- **TTS is about 60% of time to first audio**, which is why the GPU contention below matters.
+- **Caveat:** reply wording differed between runs (temperature 0.6).
+
+**GPU contention between TTS and the LLM** (Kokoro TTS, T4, CUDA)
+
+Measured with `04_voice_agent/tts_bench.py`; for the concurrent row, `02_vllm/load_test.py --concurrency 2` was
+generating in the background (commands in the script's docstring).
+
+| Kokoro TTS | p50 |
+|---|---:|
+| On its own | 141 ms |
+| With vLLM generating concurrently on the same GPU | 287 ms (2.0× slower; "Absolutely!" 145 → 307 ms) |
+| CPU baseline | about 1.7 s (12× slower than GPU) |
+
+- **This explains most of the agent's ~400 ms first-chunk TTS time:** TTS competes with vLLM, which is still
+  decoding the rest of the reply.
+- **cuDNN EXHAUSTIVE search costs more under contention for new chunk lengths** (409 vs 295 ms), so use HEURISTIC.
+- **Next:** TTS and the LLM on separate GPUs, NVIDIA MPS, or prioritizing TTS during the first chunk.
 
 ---
 
@@ -273,8 +305,7 @@ About 216 ms GPU time per forward pass (PyTorch Profiler, 3 profiled steps).
 ---
 
 ### Not yet measured
-- Step 04: rerun on the T4 with first-clause chunking, Kokoro on CUDA and the startup LLM warmup, using the new
-  `llm_first_sentence_ms` / `tts_first_ms` split.
+- Step 04: agent rerun with cuDNN HEURISTIC for Kokoro (now in `04_voice_agent/server.py`); separate GPUs or MPS for TTS vs vLLM.
 - Step 01: end-to-end Whisper (01b) on CUDA; encoder at batch 1 vs 16; ORT with attention fusion.
 - Step 02: HF `generate` vs vLLM offline throughput; prefix caching off vs on.
 - Step 03: batcher sweep with the encoder on CUDA (where batching should pay off).

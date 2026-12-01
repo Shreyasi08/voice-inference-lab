@@ -104,12 +104,19 @@ def load_models():
         # Build the session ourselves instead of Kokoro(path, ...): with onnxruntime-gpu installed,
         # kokoro-onnx uses *every* available provider, TensorRT included, which means an unasked-for
         # multi-minute engine build at startup. CUDA first, CPU for any op CUDA can't run.
-        want = ["CUDAExecutionProvider", "CPUExecutionProvider"] if has_cuda else ["CPUExecutionProvider"]
+        #
+        # cuDNN HEURISTIC, not ORT's default EXHAUSTIVE: exhaustive benchmarks the conv algorithms for
+        # every new input shape, and TTS chunk lengths change on almost every call. Sharing the GPU
+        # with vLLM, that search made first-seen lengths slower (T4: 409 vs 295 ms p50, RESULTS.md).
+        cuda = ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"})
+        want = [cuda, "CPUExecutionProvider"] if has_cuda else ["CPUExecutionProvider"]
+        want_name = "CUDAExecutionProvider" if has_cuda else "CPUExecutionProvider"
         sess = ort.InferenceSession(KOKORO_MODEL, providers=want)
         got = sess.get_providers()[0]  # what ORT actually loaded: CUDA can fail and fall back silently
-        log(f"[info] Kokoro TTS running on {got}")
-        if got != want[0]:
-            log(f"[warn] Kokoro TTS asked for {want[0]} but got {got}: CUDA failed to load "
+        algo = sess.get_provider_options().get(got, {}).get("cudnn_conv_algo_search")
+        log(f"[info] Kokoro TTS running on {got}" + (f" (cudnn_conv_algo_search={algo})" if algo else ""))
+        if got != want_name:
+            log(f"[warn] Kokoro TTS asked for {want_name} but got {got}: CUDA failed to load "
                 f"(see the ORT error above and the README's GPU setup notes)")
         models["tts"] = Kokoro.from_session(sess, KOKORO_VOICES)
     else:

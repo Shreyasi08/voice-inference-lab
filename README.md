@@ -4,6 +4,21 @@ A hands-on path through GPU inference for voice AI: **ONNX Runtime**, **vLLM**,
 **dynamic batching**, a **streaming STT → LLM → TTS agent**, and **GPU profiling**.
 Every step measures **p50/p95/p99**, because tail latency is what matters in real-time voice.
 
+## Results (NVIDIA T4)
+
+Measured on a Google Colab Tesla T4; full tables, settings and caveats in [RESULTS.md](RESULTS.md), runs in the
+[Colab notebook](notebooks/colab_t4_runs.ipynb).
+
+- **TensorRT tuning: 999 → 208 ms (4.8×)** for the Whisper encoder, 6% faster than PyTorch; cold start
+  152 s → 1.7 s with the engine cache.
+  ([results](RESULTS.md#step-01-whisper-encoder-pytorch-vs-onnx-runtime-vs-tensorrt) · [notebook](notebooks/colab_t4_runs.ipynb))
+- **vLLM capacity knee between 16 and 32 concurrent requests:** about 16 voice calls per T4 at TTFT p99 < 200 ms.
+  ([results](RESULTS.md#step-02-vllm-serving-qwen25-15b-instruct) · [notebook](notebooks/colab_t4_runs.ipynb))
+- **Voice agent time to first audio: p50 1.32 → 0.68 s** (first-clause chunking, TTS on GPU, LLM warmup).
+  ([results](RESULTS.md#step-04-voice-agent-on-a-t4) · [notebook](notebooks/colab_t4_runs.ipynb))
+- **TTS slowed 2× by GPU contention with the LLM** (Kokoro p50 141 → 287 ms while vLLM generates).
+  ([results](RESULTS.md#step-04-voice-agent-on-a-t4) · [notebook](notebooks/colab_t4_runs.ipynb))
+
 | Step | What you build | What you learn | JD line it maps to |
 |---|---|---|---|
 | 01_onnx | Hand-export Whisper encoder; PyTorch vs ORT CPU/CUDA/TensorRT; full Whisper via Optimum | `torch.onnx.export`, dynamic axes, execution providers, IO binding, fp16 parity, TRT cold start | "model-serving runtimes (vLLM, TensorRT, ONNX)" |
@@ -34,6 +49,9 @@ The exception is Optimum (`01_onnx/bench_whisper_e2e.py`, and the agent's `STT_B
 older transformers than vLLM 0.34 allows, so it needs its own environment from `requirements-optimum.txt`.
 
 ### Colab / GPU setup notes
+
+The Colab notebook behind the T4 numbers in RESULTS.md, including the failed attempts and fixes:
+[notebooks/colab_t4_runs.ipynb](notebooks/colab_t4_runs.ipynb).
 
 Two things break the ONNX Runtime GPU providers silently: ORT logs an error and falls back to a slower
 provider, so check the provider shown in each result row.
