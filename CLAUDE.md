@@ -18,16 +18,16 @@ Optimize for clarity and good measurements over feature count.
 | Path | What it is | Status |
 |---|---|---|
 | `common/stats.py` | `summarize()` → mean/p50/p95/p99/max in ms; `print_table()` | used by all scripts |
-| `01_onnx/export_whisper_encoder.py` | hand `torch.onnx.export` of Whisper encoder; torch vs ORT EPs (TRT/CUDA/CoreML/CPU), IO binding, parity check | **verified on Mac** (CPU + CoreML); CUDA/TRT untested |
-| `01_onnx/bench_whisper_e2e.py` | full Whisper generate: torch vs Optimum ORT; reports RTF | **verified on Mac CPU** |
-| `02_vllm/serve.sh` | `vllm serve` Qwen2.5-1.5B-Instruct with prefix caching + chunked prefill | untested (needs CUDA) |
-| `02_vllm/load_test.py` | async streaming load test: TTFT/TPOT/E2E percentiles per concurrency | untested |
-| `02_vllm/hf_vs_vllm_offline.py` | throughput: HF generate vs vLLM offline engine | untested (needs CUDA) |
+| `01_onnx/export_whisper_encoder.py` | hand `torch.onnx.export` of Whisper encoder; torch vs ORT EPs (TRT/CUDA/CoreML/CPU), IO binding, parity check | **verified on Mac** (CPU + CoreML); **measured on T4** (CUDA + TensorRT, fp16, batch 8) |
+| `01_onnx/bench_whisper_e2e.py` | full Whisper generate: torch vs Optimum ORT; reports RTF | **verified on Mac CPU**; not yet run on T4 |
+| `02_vllm/serve.sh` | `vllm serve` Qwen2.5-1.5B-Instruct with prefix caching + chunked prefill | **measured on T4** (`--dtype half`) |
+| `02_vllm/load_test.py` | async streaming load test: TTFT/TPOT/E2E percentiles per concurrency | **measured on T4** (c = 1/4/16/32) |
+| `02_vllm/hf_vs_vllm_offline.py` | throughput: HF generate vs vLLM offline engine | not yet run on T4 |
 | `03_batching/dynamic_batcher.py` | asyncio dynamic batcher + Poisson load sweep; simulated or ONNX model | **verified on CPU** (simulated + ONNX) |
 | `Makefile` / `Dockerfile` | one target per step (`make help`); CUDA image on `vllm/vllm-openai` | Makefile verified; Dockerfile not yet built |
-| `RESULTS.md` | measured numbers with hardware/settings/date | Mac CPU/CoreML numbers recorded |
-| `04_voice_agent/server.py` / `client.py` | FastAPI WebSocket agent: ONNX Whisper → vLLM stream → sentence-chunked Kokoro TTS; reports time-to-first-audio | untested |
-| `05_profiling/profile_encoder.py` | torch.profiler kernel table + Perfetto trace, optional torch.compile | untested (needs CUDA) |
+| `RESULTS.md` | measured numbers with hardware/settings/date | Mac CPU/CoreML + T4 (steps 01, 02, 05) numbers recorded |
+| `04_voice_agent/server.py` / `client.py` | FastAPI WebSocket agent: ONNX Whisper → vLLM stream → sentence-chunked Kokoro TTS; reports time-to-first-audio | GPU run pending |
+| `05_profiling/profile_encoder.py` | torch.profiler kernel table + Perfetto trace, optional torch.compile | **measured on T4** (fp16, batch 8; `--compile` not yet) |
 
 The code was written without a GPU. Expect small fixes on first run (library API drift in
 optimum / vllm / kokoro-onnx). When you fix something, fix the root cause and keep the script's
@@ -38,9 +38,12 @@ measurement logic intact.
   - Runs locally: step 03 (fully); step 01 with `CPUExecutionProvider` (and `CoreMLExecutionProvider`
     is worth adding as a provider option); step 04 only if the LLM is pointed at a remote vLLM or a
     local OpenAI-compatible server (for example Ollama at `http://localhost:11434/v1` via `LLM_BASE`/`LLM_MODEL` env vars).
-  - Install with `requirements-mac.txt`, not `requirements.txt`.
+  - Install with `requirements-mac.txt`, not `requirements.txt`. Add `requirements-tts.txt` for step 04's Kokoro TTS.
 - **GPU work (steps 01 CUDA/TRT, 02, 04, 05):** a rented NVIDIA GPU (L4/A10G/4090, 16–24 GB) on
-  Linux, using `requirements.txt`. Don't try to make vLLM run on macOS.
+  Linux, using `requirements.txt` (+ `requirements-tts.txt` for step 04). Don't try to make vLLM run on macOS.
+  - `requirements.txt` must never pull in the CPU `onnxruntime` package: it hides the CUDA/TensorRT providers.
+    `kokoro-onnx` depends on it, which is why TTS lives in `requirements-tts.txt`; after installing that
+    file on a GPU box, follow the README's "Colab / GPU setup notes" (the Dockerfile does this automatically).
 
 ## Conventions
 - Python 3.10+, type hints, `argparse` CLIs with sensible defaults; every script runnable from repo root.

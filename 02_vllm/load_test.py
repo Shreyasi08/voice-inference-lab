@@ -60,6 +60,36 @@ async def one_request(client: httpx.AsyncClient, url: str, model: str, max_token
     return {"ttft": ttft, "e2e": e2e, "tpot": tpot, "tokens": n_tok}
 
 
+HEALTH_POLL_S = 5
+
+
+async def wait_for_server(base: str, timeout_s: float) -> None:
+    """Poll GET {base}/health until it returns 200, or exit with a clear message.
+
+    vLLM takes minutes to come up (weights download, CUDA graph capture: about 2.5 min on a T4),
+    so a fixed sleep before the load test is either too short or wastes time.
+    """
+    url = f"{base}/health"
+    t0 = time.perf_counter()
+    last_err = "no response yet"
+    print(f"waiting for {url} (up to {timeout_s:.0f} s) ...", flush=True)
+    async with httpx.AsyncClient(timeout=HEALTH_POLL_S) as client:
+        while True:
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    print(f"server ready after {time.perf_counter() - t0:.0f} s", flush=True)
+                    return
+                last_err = f"HTTP {resp.status_code}"
+            except httpx.HTTPError as e:  # connection refused while the server is still starting
+                last_err = f"{type(e).__name__}: {e}"
+            if time.perf_counter() - t0 >= timeout_s:
+                sys.exit(f"ERROR: {url} did not return 200 within {timeout_s:.0f} s "
+                         f"(last result: {last_err}). Is the server running? Start it with "
+                         f"`bash 02_vllm/serve.sh` and check its log for errors (e.g. CUDA out of memory).")
+            await asyncio.sleep(HEALTH_POLL_S)
+
+
 async def run_level(base: str, model: str, concurrency: int, total: int, max_tokens: int):
     url = f"{base}/v1/chat/completions"
     sem = asyncio.Semaphore(concurrency)
@@ -91,7 +121,11 @@ async def main():
     ap.add_argument("--concurrency", type=int, nargs="+", default=[1, 4, 16, 64])
     ap.add_argument("--requests-per-level", type=int, default=128)
     ap.add_argument("--max-tokens", type=int, default=96)
+    ap.add_argument("--wait-s", type=float, default=600,
+                    help="how long to wait for GET /health to return 200 before giving up")
     args = ap.parse_args()
+
+    await wait_for_server(args.base, args.wait_s)
 
     # warm up (CUDA graphs, prefix cache)
     await run_level(args.base, args.model, 4, 8, args.max_tokens)

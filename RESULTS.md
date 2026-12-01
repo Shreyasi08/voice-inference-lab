@@ -13,7 +13,7 @@ All latencies are wall-clock milliseconds from `common.stats.summarize`, measure
 | Software | Python 3.13.6, torch 2.15.0, onnxruntime 1.32.0, transformers 4.57.6, optimum 2.1.0 |
 | Install | `requirements-mac.txt` |
 
-GPU results (CUDA / TensorRT EPs, vLLM, voice agent, profiling) are still to come; see the last section.
+GPU results (Tesla T4: CUDA / TensorRT EPs, vLLM, profiling) are in the GPU results section after the Mac results.
 
 ---
 
@@ -113,10 +113,120 @@ a static batch, which rules out dynamic batching unless you keep one compiled mo
 
 ---
 
-## To do (GPU box)
+## GPU results: Google Colab, Tesla T4 (2026-12-01)
 
-- 01a: CUDA and TensorRT EPs, fp16 parity, TensorRT engine build time, batch 1 vs 16
-- 01b / 03: end-to-end benchmark and the batcher sweep on CUDA (where batching should pay off)
-- 02: vLLM TTFT/TPOT percentiles per concurrency level; HF `generate` vs vLLM throughput
-- 04: time-to-first-audio breakdown (STT / LLM TTFT / first TTS sentence)
-- 05: profiler traces at batch 1 vs 16, with and without `torch.compile`
+**Hardware / software**
+- GPU: NVIDIA Tesla T4, 15 GB, compute capability 7.5 (Turing). Driver 580.82.07, CUDA 13.0
+- Python 3.13, onnxruntime-gpu 1.32.0 (built for CUDA 13.0), TensorRT 10 (`tensorrt-cu13==10.*`)
+- vLLM: - vLLM 0.34.0
+- Colab can assign a different T4 per session, so only compare numbers from the same run.
+
+**T4 limitations that affect every number below**
+- No FlashAttention 2 (needs compute capability ≥ 8.0). vLLM falls back to a slower attention backend
+  and logs `Cannot use FA version 2`. FlashInfer sampling is also unavailable, so vLLM falls back there too.
+- No bf16, so vLLM runs with `--dtype half`.
+- An L4 (cc 8.9) or A10G (cc 8.6) would use the faster paths, so treat these as lower-bound numbers.
+
+---
+
+### Step 01: Whisper encoder, PyTorch vs ONNX Runtime vs TensorRT
+
+whisper-small encoder, fp16, batch 8 (8 × 30 s of audio), 30 timed runs after warmup.
+
+**PyTorch vs ORT CUDA, reproduced across 3 sessions**
+
+| Run | torch-cuda p50 | ORT CUDA p50 | ORT vs torch |
+|---|---:|---:|---:|
+| 1 | 243 ms | 470 ms | 1.9× slower |
+| 2 | 202 ms | 339 ms | 1.7× slower |
+| 3 | 203 ms | 484 ms | 2.4× slower |
+
+ORT CUDA is consistently slower than PyTorch on this model.
+*Hypothesis (not yet verified):* the exported graph has unfused attention (separate MatMul, Softmax and
+MatMul ops), while PyTorch uses one fused memory-efficient attention kernel, which takes 32% of its GPU
+time (see step 05). Next: ORT profiling plus `onnxruntime.transformers.optimizer` attention fusion.
+
+**TensorRT execution provider: settings matter**
+
+| Configuration | p50 | p99 | Startup |
+|---|---:|---:|---:|
+| TensorRT, default provider options | 996 ms | 1,114 ms | engine built lazily during warmup |
+| **TensorRT, `trt_fp16_enable` + min/opt/max shape profiles (1/8/16)** | **242 ms** | **244 ms** | **152 s engine build at session creation** |
+| ORT CUDA (same script) | 460 ms | 467 ms | 0.4 s |
+| PyTorch CUDA (main script, same session) | 203 ms | 208 ms | n/a |
+
+- **Enabling fp16 and shape profiles made TensorRT 4.1× faster** (996 → 242 ms), and 1.9× faster than ORT CUDA.
+  With default options, ORT's TensorRT provider leaves fp16 off, and the engine build is hidden inside
+  the first request.
+- **TensorRT was still about 20% slower than PyTorch on the T4.** The TensorRT benchmark includes
+  host↔device copies (`sess.run`) and the PyTorch number doesn't, but that accounts for only a few ms.
+  PyTorch's fused attention kernel for sm75 is likely the difference.
+- **Cold start: a 152 s engine build.** In production, build engines at deploy time and load them from the
+  engine cache (`trt_engine_cache_enable`); never build on a live request. Cached reload time: not yet measured.
+- **Numerical check:** max abs error vs PyTorch was 0.3–1.0 in fp16. Relative error / cosine similarity
+  still to be added.
+
+**Getting TensorRT to load on Colab (a dependency-matching lesson)**
+1. `onnxruntime` (CPU) and `onnxruntime-gpu` were both installed; the CPU one hid the CUDA provider.
+   Fix: uninstall both, install only `onnxruntime-gpu`.
+2. ORT 1.32 is built for CUDA 13 and links against TensorRT **10** (`libnvinfer.so.10`), but `pip install tensorrt`
+   installed TensorRT **11.5**. Fix: `pip install "tensorrt-cu13==10.*"`.
+3. The libraries live in `site-packages/tensorrt_libs`, which isn't on the loader path. Fix:
+   `export LD_LIBRARY_PATH=.../tensorrt_libs:$LD_LIBRARY_PATH` before launching Python.
+4. Bug found in our script: when TensorRT failed to load, ORT silently fell back to CUDA, and our
+   table still labelled the row "ort-Tensorrt". Fix: label rows with `sess.get_providers()[0]`.
+
+---
+
+### Step 02: vLLM serving, Qwen2.5-1.5B-Instruct
+
+`serve.sh --dtype half` (prefix caching and chunked prefill on, `max-num-seqs 64`). Streaming chat
+requests, shared system prompt, max 96 output tokens, 128 requests per concurrency level.
+
+| Concurrency | TTFT p50 | TTFT p99 | TPOT p50 | TPOT p99 | Output tok/s | Throughput vs c=1 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 55 ms | 72 ms | 23.0 ms | 31.0 ms | 41 | 1× |
+| 4 | 54 ms | 74 ms | 17.5 ms | 19.0 ms | 205 | 5× |
+| 16 | 75 ms | 190 ms | 22.2 ms | 25.4 ms | 594 | 14× |
+| 32 | 150 ms | 409 ms | 31.8 ms | 38.2 ms | 745 | 18× |
+
+- **Continuous batching scales well up to about 16 concurrent requests.** From 16 → 32, throughput rises
+  only 25%, while TTFT p99 doubles (190 → 409 ms) and per-stream decode slows 40%. **The knee is between 16 and 32.**
+- **For voice, TTFT is the limit, not decode speed.** Speech uses about 3–4 tokens/s, and even at c=32 each
+  stream decodes about 30 tokens/s. TTFT, though, is part of the caller's wait before hearing anything.
+  **Capacity estimate: one T4 serves about 16 concurrent voice conversations with LLM TTFT p99 < 200 ms.**
+- E2E latency mostly reflects how long each answer was (up to 96 tokens), not queueing; TTFT and TPOT
+  are the metrics that matter here.
+- **Open question:** TPOT at c=1 (23 ms) is worse than at c=4 (17.5 ms). A rerun reproduced it
+  (23.3 vs 18.1 ms), so it's not warmup. Hypotheses: the T4 lowers its clocks when lightly used, or
+  fixed per-step CPU overhead is spread across more sequences at c=4. To check: watch
+  `nvidia-smi --query-gpu=clocks.sm,utilization.gpu --format=csv -l 1` during a c=1 run.
+- Startup: about 2.5 min until `/health` responded, so the load test must poll `/health` instead of
+  sleeping a fixed time.
+
+---
+
+### Step 05: GPU profile of the Whisper encoder (PyTorch, fp16, batch 8)
+
+About 216 ms GPU time per forward pass (PyTorch Profiler, 3 profiled steps).
+
+| Where GPU time goes | Share | Kernel(s) |
+|---|---:|---|
+| Matrix multiplies (linear layers) | 35% | `turing_fp16_s1688gemm_*` (tensor cores) |
+| Attention | 32% | `fmha_cutlassF_f16_aligned_64x64_rf_sm75` (memory-efficient attention; no FlashAttention 2 on sm75) |
+| Memory copies (`aten::contiguous` → `copy_`) | 11% | `elementwise_kernel`: tensor rearranging, no math |
+| Everything else (LayerNorm, GELU, adds) | ~22% | many small kernels |
+
+- **The GPU is the bottleneck, not the CPU:** about 20 ms of CPU launch time vs 216 ms of GPU time per forward pass at batch 8.
+- **The 11% spent on copies is the easiest target,** since no math happens there. Next: `--compile` (torch.compile)
+  to fuse it, and `--batch 1` to see whether the CPU becomes the bottleneck at small batch sizes.
+- Trace: `artifacts/trace.json` (open in ui.perfetto.dev).
+
+---
+
+### Not yet measured
+- Step 04 (voice agent with real vLLM on GPU): time-to-first-audio, broken down into STT / LLM TTFT / first TTS sentence.
+- Step 01: end-to-end Whisper (01b) on CUDA; encoder at batch 1 vs 16; TensorRT engine-cache reload time; ORT with attention fusion.
+- Step 02: HF `generate` vs vLLM offline throughput; prefix caching off vs on.
+- Step 03: batcher sweep with the encoder on CUDA (where batching should pay off).
+- Step 05: torch.compile profile; batch 1 vs 8.

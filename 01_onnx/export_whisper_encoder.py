@@ -36,7 +36,9 @@ class EncoderWrapper(torch.nn.Module):
 
 def export(model_id: str, out_path: str, fp16: bool) -> tuple[torch.nn.Module, int]:
     model = WhisperModel.from_pretrained(model_id).eval()
-    enc = EncoderWrapper(model.encoder)
+    # eval() on the wrapper too, so the exported graph never contains train-mode behaviour
+    # (dropout), even if the wrapper is later given layers of its own.
+    enc = EncoderWrapper(model.encoder).eval()
     n_mels = model.config.num_mel_bins
     device = "cuda" if fp16 else "cpu"
     if fp16:
@@ -81,11 +83,36 @@ def static_batch_copy(onnx_path: str, batch: int) -> str:
 COREML_UNITS = ["ALL", "CPUAndGPU", "CPUAndNeuralEngine", "CPUOnly"]
 
 
-def available_providers(coreml_units: list[str]) -> list[list]:
+def trt_options(n_mels: int, batch: int, fp16: bool) -> dict:
+    """TensorRT EP options. The defaults are slow: measured 4.1x slower on a T4 (996 vs 242 ms p50).
+
+    - trt_fp16_enable: TRT's default is fp32 kernels only. main() turns it on only with --fp16,
+      so the TRT row runs at the same precision as the torch and CUDA rows it is compared with.
+    - shape profiles: with a dynamic batch axis and no profile, TRT builds an engine for the
+      first shape it sees (inside the first request) and rebuilds when the shape changes.
+      min/opt/max = 1/N/2N builds one engine tuned for N that also accepts 1..2N.
+    - engine cache: the build takes minutes (152 s on a T4). Cached engines turn the next
+      session load into a file read. Change the model or profiles and TRT builds a new one.
+    """
+    cache = os.path.abspath("artifacts/trt_cache")
+    os.makedirs(cache, exist_ok=True)
+    shape = lambda b: f"input_features:{b}x{n_mels}x3000"  # noqa: E731
+    return {
+        "trt_fp16_enable": fp16,
+        "trt_profile_min_shapes": shape(1),
+        "trt_profile_opt_shapes": shape(batch),
+        "trt_profile_max_shapes": shape(2 * batch),
+        "trt_engine_cache_enable": True,
+        "trt_engine_cache_path": cache,
+    }
+
+
+def available_providers(coreml_units: list[str], n_mels: int, batch: int, trt_fp16: bool) -> list[list]:
     have = ort.get_available_providers()
     out = []
     if "TensorrtExecutionProvider" in have:
-        out.append(["TensorrtExecutionProvider", "CUDAExecutionProvider"])  # TRT falls back to CUDA
+        # CUDA second: ORT runs any node TRT can't take on CUDA.
+        out.append([("TensorrtExecutionProvider", trt_options(n_mels, batch, trt_fp16)), "CUDAExecutionProvider"])
     if "CUDAExecutionProvider" in have:
         out.append(["CUDAExecutionProvider"])
     if "CoreMLExecutionProvider" in have:
@@ -103,11 +130,50 @@ def available_providers(coreml_units: list[str]) -> list[list]:
     return out
 
 
-def provider_label(providers: list) -> str:
-    first = providers[0]
-    if isinstance(first, tuple):
-        return f"{first[0].replace('ExecutionProvider', '')}-{first[1]['MLComputeUnits']}"
-    return first.replace("ExecutionProvider", "")
+def short(provider: str) -> str:
+    return provider.replace("ExecutionProvider", "")
+
+
+def provider_label(sess: ort.InferenceSession, requested: list) -> str:
+    """Label a row by the provider the session *actually* got, not the one we asked for.
+
+    If a provider fails to load (e.g. TensorRT can't find libnvinfer.so.10), ORT logs an
+    error and silently uses the next one in the list. Labelling by the request made a CUDA run
+    show up as "ort-Tensorrt" on Colab, so we read sess.get_providers() and warn on a mismatch.
+    """
+    first = requested[0]
+    want, opts = (first if isinstance(first, tuple) else (first, {}))
+    got = sess.get_providers()[0]
+    label = short(got)
+    if got == want == "CoreMLExecutionProvider":
+        label += f"-{opts['MLComputeUnits']}"
+    if got != want:
+        print(f"WARNING: requested {want} but the session is running on {got}. "
+              f"{want} failed to load; see the ORT error above. "
+              f"For TensorRT, check that LD_LIBRARY_PATH includes site-packages/tensorrt_libs.",
+              file=sys.stderr)
+        label += f" (wanted {short(want)})"
+    return label
+
+
+def parity(out: np.ndarray, ref: np.ndarray) -> dict:
+    """Three views of how close a backend's output is to the torch reference.
+
+    max_abs_err alone is hard to judge: 0.5 is tiny next to activations of 100 and huge
+    next to 0.01. Element-wise relative error blows up wherever ref is near 0, so max_rel_err
+    here is normalised by the largest reference value: max|out - ref| / max|ref|.
+    Cosine similarity checks the output points the same way as a whole (1.0 = identical).
+    """
+    diff = np.abs(out - ref)
+    o, r = out.astype(np.float64).ravel(), ref.astype(np.float64).ravel()
+    cos = float(o @ r / (np.linalg.norm(o) * np.linalg.norm(r)))
+    return {
+        "max_abs_err": float(diff.max()),
+        "max_rel_err": float(diff.max() / np.abs(ref).max()),
+        # A string because print_table rounds floats to 1 decimal, which would show
+        # 0.99987 and 1.0 as the same "1.0".
+        "cos_sim": f"{cos:.6f}",
+    }
 
 
 def bench(fn, warmup: int, iters: int) -> list[float]:
@@ -128,6 +194,10 @@ def main():
     ap.add_argument("--iters", type=int, default=30)
     ap.add_argument("--warmup", type=int, default=5)
     ap.add_argument("--fp16", action="store_true", help="export/run in fp16 (needs CUDA)")
+    ap.add_argument("--trt-fp16", action=argparse.BooleanOptionalAction, default=None,
+                    help="let TensorRT use fp16 kernels (trt_fp16_enable). Default: on with --fp16, "
+                         "off otherwise, so every row in a run uses the same precision. "
+                         "--no-trt-fp16 forces it off.")
     ap.add_argument(
         "--coreml", nargs="*", default=[], choices=COREML_UNITS, metavar="UNITS",
         help=f"macOS: also benchmark CoreMLExecutionProvider with these compute units "
@@ -136,6 +206,9 @@ def main():
     args = ap.parse_args()
     if args.coreml == [] and "--coreml" in sys.argv:
         args.coreml = ["ALL"]
+    if args.trt_fp16 is None:
+        # Follow --fp16: an fp32 run with fp16 TRT kernels would compare rows at different precisions.
+        args.trt_fp16 = args.fp16
 
     os.makedirs("artifacts", exist_ok=True)
     tag = args.model.split("/")[-1] + ("-fp16" if args.fp16 else "")
@@ -161,21 +234,24 @@ def main():
     # --- ONNX Runtime, one session per execution provider --------------------
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    for providers in available_providers(args.coreml):
+    for providers in available_providers(args.coreml, n_mels, args.batch, args.trt_fp16):
         if args.fp16 and providers == ["CPUExecutionProvider"]:
             continue
-        name = provider_label(providers)
-        is_coreml = name.startswith("CoreML")
+        first = providers[0]
+        is_coreml = (first[0] if isinstance(first, tuple) else first) == "CoreMLExecutionProvider"
         path = static_batch_copy(onnx_path, args.batch) if is_coreml else onnx_path
         t0 = time.perf_counter()
         sess = ort.InferenceSession(path, so, providers=providers)
-        # Cold-start cost: TensorRT builds engines here, CoreML compiles (or loads its cache).
+        # Cold-start cost: TensorRT builds engines here (or loads its cache), CoreML compiles.
         load_s = time.perf_counter() - t0
+        name = provider_label(sess, providers)
 
         out = sess.run(None, {"input_features": x})[0].astype(np.float32)
-        max_err = float(np.abs(out - ref).max())
+        errs = parity(out, ref)
 
-        if name.split("-")[0] in ("Tensorrt", "CUDA"):
+        # Decide on IO binding from the provider we actually got: binding to "cuda" when the
+        # session fell back to CPU would fail.
+        if sess.get_providers()[0] in ("TensorrtExecutionProvider", "CUDAExecutionProvider"):
             # IO binding keeps input/output on the GPU and avoids a host<->device copy per call.
             io = sess.io_binding()
             x_gpu = ort.OrtValue.ortvalue_from_numpy(x, "cuda", 0)
@@ -187,7 +263,7 @@ def main():
 
         r = summarize(bench(fn, args.warmup, args.iters), f"ort-{name}")
         r["load_s"] = load_s
-        r["max_abs_err"] = max_err
+        r.update(errs)
         rows.append(r)
 
     print(f"\nWhisper encoder | model={args.model} batch={args.batch} dtype={dtype.__name__}")

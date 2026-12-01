@@ -1,0 +1,7 @@
+# Step 04 only: Kokoro ONNX text-to-speech. Install on top of requirements.txt or requirements-mac.txt:
+#   pip install -r requirements-tts.txt      (or: make kokoro, which also downloads the model files)
+#
+# Kept separate because kokoro-onnx depends on the CPU `onnxruntime` package. On a Mac that is the
+# build you want anyway. On a GPU box it lands next to onnxruntime-gpu and hides the CUDA/TensorRT
+# providers, so redo the README's "Colab / GPU setup notes" step 1 after installing this file.
+kokoro-onnx

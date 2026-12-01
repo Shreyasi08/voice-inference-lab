@@ -1,7 +1,11 @@
-# Linux + NVIDIA GPU (CUDA 12.x). Install vLLM first: it pins a matching torch.
+# Linux + NVIDIA GPU (CUDA 13.x: onnxruntime-gpu 1.32 and tensorrt-cu13 are CUDA 13 builds).
+# Install vLLM first: it pins a matching torch. GPU setup notes (duplicate onnxruntime,
+# LD_LIBRARY_PATH for TensorRT) are in the README.
 vllm
 transformers
-optimum[onnxruntime-gpu]   # on CPU-only / Mac use: optimum[onnxruntime]
+optimum[onnx]              # [onnx] pulls in optimum-onnx (optimum.onnxruntime) without choosing an ORT build
+onnxruntime-gpu            # not optimum[onnxruntime-gpu]: install the GPU build directly
+tensorrt-cu13==10.*        # ORT 1.32 links libnvinfer.so.10; plain `tensorrt` installs 11.x, which it can't load
 onnx
 onnxscript                 # torch>=2.9 torch.onnx.export defaults to the dynamo exporter, which needs it
 numpy
@@ -12,5 +16,5 @@ uvicorn[standard]
 websockets
 soundfile
 librosa
-kokoro-onnx                # optional TTS for step 4
-# tensorrt                 # optional: enables TensorrtExecutionProvider in step 1a
+# Nothing in this file may pull in the CPU `onnxruntime` package: it would hide the GPU providers.
+# Kokoro TTS (step 04) depends on it, so it lives in requirements-tts.txt.

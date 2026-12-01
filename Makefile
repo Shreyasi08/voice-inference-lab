@@ -36,7 +36,10 @@ venv-mac:  ## create .venv with requirements-mac.txt (Apple silicon, no CUDA)
 venv-gpu:  ## create .venv with requirements.txt (Linux + NVIDIA)
 	python3 -m venv .venv && .venv/bin/pip install vllm && .venv/bin/pip install -r requirements.txt
 
-kokoro:  ## download the Kokoro TTS model files into artifacts/ (~300 MB)
+kokoro:  ## step 04 TTS: install requirements-tts.txt + download Kokoro model files (~300 MB)
+	$(PY) -m pip install -r requirements-tts.txt
+	@$(PY) -m pip show onnxruntime-gpu >/dev/null 2>&1 && \
+	  echo "NOTE: kokoro-onnx installed CPU onnxruntime next to onnxruntime-gpu; redo README 'Colab / GPU setup notes' step 1." || true
 	mkdir -p artifacts
 	curl -L -o artifacts/kokoro-v1.0.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
 	curl -L -o artifacts/voices-v1.0.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin

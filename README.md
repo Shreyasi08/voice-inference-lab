@@ -27,8 +27,40 @@ pip install -r requirements.txt
 mkdir -p artifacts
 ```
 
-Optional TTS model for step 4 (Kokoro, about 300 MB):
+### Colab / GPU setup notes
+
+Two things break the ONNX Runtime GPU providers silently: ORT logs an error and falls back to a slower
+provider, so check the provider shown in each result row.
+
+**1. Only one onnxruntime package.** If the CPU `onnxruntime` is installed next to `onnxruntime-gpu`
+(Colab preinstalls it, and `kokoro-onnx` from `requirements-tts.txt` depends on it), it hides the CUDA and
+TensorRT providers.
+Both packages install into the same `onnxruntime/` folder, so uninstalling only the CPU one breaks the
+GPU one too. Remove both, then reinstall the GPU build:
 ```bash
+pip list 2>/dev/null | grep -i onnxruntime      # both listed? then:
+pip uninstall -y onnxruntime onnxruntime-gpu
+pip install onnxruntime-gpu
+python -c "import onnxruntime as ort; print(ort.get_available_providers())"   # expect CUDA (and TensorRT)
+```
+`requirements.txt` itself never installs the CPU package. Do this once on a fresh Colab runtime (it comes
+preinstalled), and again after every `pip install -r requirements-tts.txt`, which brings it back.
+The Docker image does this step for you.
+
+**2. TensorRT libraries on the loader path.** `tensorrt-cu13` puts `libnvinfer.so.10` in
+`site-packages/tensorrt_libs`, which the dynamic loader does not search. Set `LD_LIBRARY_PATH` before Python
+starts, because the loader reads it only at process start:
+```bash
+export LD_LIBRARY_PATH="$(python -c 'import site; print(site.getsitepackages()[0])')/tensorrt_libs:$LD_LIBRARY_PATH"
+```
+In a Colab notebook, `%env` or `os.environ` inside the running kernel is too late. Put it on the command instead:
+`!LD_LIBRARY_PATH=/usr/local/lib/python3.X/dist-packages/tensorrt_libs:$LD_LIBRARY_PATH python 01_onnx/export_whisper_encoder.py --fp16`
+(replace `3.X` with the version `python --version` shows).
+
+Optional TTS for step 4 (Kokoro, about 300 MB of model files). On a GPU box, redo setup note 1 above
+after installing it. `make kokoro` runs all three commands.
+```bash
+pip install -r requirements-tts.txt
 wget -P artifacts https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
 wget -P artifacts https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
 ```

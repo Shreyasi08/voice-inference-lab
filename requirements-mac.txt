@@ -13,4 +13,4 @@ uvicorn[standard]
 websockets
 soundfile
 librosa
-kokoro-onnx
+# Kokoro TTS for step 04: pip install -r requirements-tts.txt
