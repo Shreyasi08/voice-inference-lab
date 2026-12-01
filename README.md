@@ -27,6 +27,12 @@ pip install -r requirements.txt
 mkdir -p artifacts
 ```
 
+**One environment is for convenience.** In production the voice agent and vLLM would run as separate
+services, each in its own environment or container: the agent only talks to vLLM over HTTP, so the two
+never need to share packages. Here they share one environment so everything runs from a single setup.
+The exception is Optimum (`01_onnx/bench_whisper_e2e.py`, and the agent's `STT_BACKEND=onnx`): it pins an
+older transformers than vLLM 0.34 allows, so it needs its own environment from `requirements-optimum.txt`.
+
 ### Colab / GPU setup notes
 
 Two things break the ONNX Runtime GPU providers silently: ORT logs an error and falls back to a slower
@@ -79,7 +85,8 @@ Every command below also has a `make` target (`make help`). Measured numbers are
 python 01_onnx/export_whisper_encoder.py --model openai/whisper-small
 python 01_onnx/export_whisper_encoder.py --model openai/whisper-small --fp16 --batch 8
 python 01_onnx/export_whisper_encoder.py --coreml CPUAndGPU          # macOS: CoreML EP
-python 01_onnx/bench_whisper_e2e.py --audio sample.wav
+python 01_onnx/bench_whisper_e2e.py --audio sample.wav          # Mac: main env
+.venv-optimum/bin/python 01_onnx/bench_whisper_e2e.py --audio sample.wav   # GPU: Optimum can't share vLLM's env (make venv-optimum)
 
 # 2. vLLM
 bash 02_vllm/serve.sh                                  # terminal A

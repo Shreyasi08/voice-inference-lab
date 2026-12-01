@@ -2,6 +2,7 @@ artifacts/
 __pycache__/
 *.pyc
 .venv/
+.venv-optimum/
 venv/
 .env
 *.wav

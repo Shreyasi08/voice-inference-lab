@@ -7,6 +7,9 @@
 # GPU box (CUDA):   venv-gpu or docker-build, then everything incl. vllm-*, profile*
 
 PY      ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+# Optimum can't share vLLM's environment on GPU boxes (see requirements-optimum.txt), so bench_whisper_e2e.py
+# runs from .venv-optimum there; on macOS requirements-mac.txt includes Optimum, so the main env works.
+PY_OPTIMUM ?= $(if $(filter Darwin,$(shell uname -s)),$(PY),.venv-optimum/bin/python)
 MODEL   ?= openai/whisper-small
 BATCH   ?= 1
 ITERS   ?= 30
@@ -22,7 +25,7 @@ IMAGE   ?= voice-inference-lab
 ENC_ONNX = artifacts/$(notdir $(MODEL))-encoder.onnx
 
 .DEFAULT_GOAL := help
-.PHONY: help venv-mac venv-gpu kokoro onnx onnx-fp16 onnx-coreml onnx-e2e batching batching-onnx \
+.PHONY: help venv-mac venv-gpu venv-optimum kokoro onnx onnx-fp16 onnx-coreml onnx-e2e batching batching-onnx \
         vllm-serve vllm-load vllm-offline agent agent-client profile profile-compile \
         docker-build docker-run clean
 
@@ -35,6 +38,9 @@ venv-mac:  ## create .venv with requirements-mac.txt (Apple silicon, no CUDA)
 
 venv-gpu:  ## create .venv with requirements.txt (Linux + NVIDIA)
 	python3 -m venv .venv && .venv/bin/pip install vllm && .venv/bin/pip install -r requirements.txt
+
+venv-optimum:  ## GPU boxes: create .venv-optimum with requirements-optimum.txt (for onnx-e2e / STT_BACKEND=onnx)
+	python3 -m venv .venv-optimum && .venv-optimum/bin/pip install -r requirements-optimum.txt
 
 kokoro:  ## step 04 TTS: install requirements-tts.txt + download Kokoro model files (~300 MB)
 	$(PY) -m pip install -r requirements-tts.txt
@@ -54,8 +60,10 @@ onnx-fp16:  ## 01: same, fp16 (CUDA only)
 onnx-coreml:  ## 01: add CoreML EP runs (macOS; first run compiles for minutes, then cached)
 	$(PY) 01_onnx/export_whisper_encoder.py --model $(MODEL) --batch $(BATCH) --iters $(ITERS) --coreml $(COREML)
 
-onnx-e2e:  ## 01: full Whisper transcription, torch vs Optimum ORT (AUDIO=file.wav optional)
-	$(PY) 01_onnx/bench_whisper_e2e.py --model $(MODEL) $(if $(AUDIO),--audio $(AUDIO))
+onnx-e2e:  ## 01: full Whisper transcription, torch vs Optimum ORT (AUDIO=file.wav optional; GPU: uses .venv-optimum)
+	@test -x $(PY_OPTIMUM) || command -v $(PY_OPTIMUM) >/dev/null || \
+	  { echo "$(PY_OPTIMUM) not found: run 'make venv-optimum' first (Optimum can't share vLLM's env)"; exit 1; }
+	$(PY_OPTIMUM) 01_onnx/bench_whisper_e2e.py --model $(MODEL) $(if $(AUDIO),--audio $(AUDIO))
 
 # --- 02 vLLM (CUDA) ----------------------------------------------------------
 vllm-serve:  ## 02: start the vLLM OpenAI server on :8000 (blocks)

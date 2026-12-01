@@ -1,0 +1,19 @@
+# Optimum ONNX Runtime models: only 01_onnx/bench_whisper_e2e.py and the voice agent's STT_BACKEND=onnx need it.
+#
+# Use a SEPARATE environment from requirements.txt: optimum-onnx 0.1.0 forces transformers 4.57,
+# while vLLM 0.34 needs transformers >=5.16.1,<5.23, so the two cannot be installed together.
+#   python -m venv .venv-optimum && .venv-optimum/bin/pip install -r requirements-optimum.txt
+#
+# On a GPU box, keep only onnxruntime-gpu (the README's "Colab / GPU setup notes", step 1, apply here too).
+# On a Mac, replace onnxruntime-gpu with onnxruntime (requirements-mac.txt already covers this case).
+optimum[onnx]           # [onnx] pulls in optimum-onnx (optimum.onnxruntime) without choosing an ORT build
+onnxruntime-gpu
+torch
+numpy
+soundfile
+librosa
+# For STT_BACKEND=onnx in 04_voice_agent (the agent talks to vLLM over HTTP, so vLLM itself is not needed here):
+openai
+fastapi
+uvicorn[standard]
+websockets

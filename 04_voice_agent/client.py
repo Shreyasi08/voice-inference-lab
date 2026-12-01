@@ -62,7 +62,8 @@ async def main():
 
     if len(timings) > 1:
         rows = [summarize([t[k] / 1000 for t in timings if t[k] is not None], k)
-                for k in ("stt_ms", "llm_ttft_ms", "time_to_first_audio_ms", "total_ms")]
+                for k in ("stt_ms", "llm_ttft_ms", "llm_first_sentence_ms", "tts_first_ms",
+                          "time_to_first_audio_ms", "total_ms")]
         print_table(rows)
     print(f"saved reply audio -> {args.out}")
 

@@ -26,7 +26,7 @@ Optimize for clarity and good measurements over feature count.
 | `03_batching/dynamic_batcher.py` | asyncio dynamic batcher + Poisson load sweep; simulated or ONNX model | **verified on CPU** (simulated + ONNX) |
 | `Makefile` / `Dockerfile` | one target per step (`make help`); CUDA image on `vllm/vllm-openai` | Makefile verified; Dockerfile not yet built |
 | `RESULTS.md` | measured numbers with hardware/settings/date | Mac CPU/CoreML + T4 (steps 01, 02, 05) numbers recorded |
-| `04_voice_agent/server.py` / `client.py` | FastAPI WebSocket agent: ONNX Whisper → vLLM stream → sentence-chunked Kokoro TTS; reports time-to-first-audio | GPU run pending |
+| `04_voice_agent/server.py` / `client.py` | FastAPI WebSocket agent: Whisper STT (`--stt-backend` torch default, onnx optional) → vLLM stream → chunked Kokoro TTS; reports time-to-first-audio split by stage | measured on T4 (PyTorch STT); chunking, Kokoro-on-GPU and LLM warmup changes need a T4 rerun |
 | `05_profiling/profile_encoder.py` | torch.profiler kernel table + Perfetto trace, optional torch.compile | **measured on T4** (fp16, batch 8; `--compile` not yet) |
 
 The code was written without a GPU. Expect small fixes on first run (library API drift in

@@ -235,6 +235,25 @@ requests, shared system prompt, max 96 output tokens, 128 requests per concurren
 
 ---
 
+### Step 04: voice agent on a T4
+
+Whisper-small fp16 STT in PyTorch → vLLM Qwen2.5-1.5B → Kokoro TTS, sentence-level streaming, 10 turns,
+same 4 s question.
+
+- **Time to first audio: p50 1.32 s** (warm turns: 0.65–1.49 s; the cold first turn took 2.9 s).
+- **STT ~210 ms, LLM first token ~50 ms after STT.** The rest is the wait for the LLM to finish the first
+  sentence plus TTS synthesis.
+- **So the first sentence's length drives latency:** replies starting with a short sentence ("Of course!")
+  reached audio in 654 ms, long first sentences in about 1.4 s.
+- **Next:** chunk at the first clause, run TTS on the GPU, and warm up the LLM at startup. All three are now
+  in `04_voice_agent/server.py`, which also reports TTFA split into `stt_ms`, `llm_first_sentence_ms` and
+  `tts_first_ms`; they still need a T4 rerun.
+
+**Note:** STT uses PyTorch, not ONNX, because optimum-onnx 0.1.0 needs transformers 4.57 while vLLM 0.34 needs
+≥5.16, so they can't share an environment.
+
+---
+
 ### Step 05: GPU profile of the Whisper encoder (PyTorch, fp16, batch 8)
 
 About 216 ms GPU time per forward pass (PyTorch Profiler, 3 profiled steps).
@@ -254,7 +273,8 @@ About 216 ms GPU time per forward pass (PyTorch Profiler, 3 profiled steps).
 ---
 
 ### Not yet measured
-- Step 04 (voice agent with real vLLM on GPU): time-to-first-audio, broken down into STT / LLM TTFT / first TTS sentence.
+- Step 04: rerun on the T4 with first-clause chunking, Kokoro on CUDA and the startup LLM warmup, using the new
+  `llm_first_sentence_ms` / `tts_first_ms` split.
 - Step 01: end-to-end Whisper (01b) on CUDA; encoder at batch 1 vs 16; ORT with attention fusion.
 - Step 02: HF `generate` vs vLLM offline throughput; prefix caching off vs on.
 - Step 03: batcher sweep with the encoder on CUDA (where batching should pay off).
