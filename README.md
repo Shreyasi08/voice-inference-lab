@@ -19,26 +19,27 @@ Measured on a Google Colab Tesla T4; full tables, settings and caveats in [RESUL
 - **TTS slowed 2× by GPU contention with the LLM** (Kokoro p50 141 → 287 ms while vLLM generates).
   ([results](RESULTS.md#step-04-voice-agent-on-a-t4) · [notebook](notebooks/colab_t4_runs.ipynb))
 
-| Step | What you build | What you learn | JD line it maps to |
-|---|---|---|---|
-| 01_onnx | Hand-export Whisper encoder; PyTorch vs ORT CPU/CUDA/TensorRT; full Whisper via Optimum | `torch.onnx.export`, dynamic axes, execution providers, IO binding, fp16 parity, TRT cold start | "model-serving runtimes (vLLM, TensorRT, ONNX)" |
-| 02_vllm | vLLM server + streaming load test; HF `generate` vs vLLM | TTFT/TPOT, continuous batching, PagedAttention, prefix caching, chunked prefill | "reduce end-to-end and tail latency, increase throughput" |
-| 03_batching | A dynamic batcher from scratch (asyncio) under Poisson load | latency vs throughput, queueing collapse, `max_wait` tuning | "dynamic batching, async scheduling" |
-| 04_voice_agent | WebSocket voice agent: ONNX Whisper → vLLM → Kokoro TTS, sentence-level pipelining | time-to-first-audio, streaming I/O, stage overlap | "orchestrate STT, TTS, and agent components with streaming I/O" |
-| 05_profiling | PyTorch Profiler + Perfetto trace, Nsight Systems | GPU idle gaps, kernel launch overhead, H2D copies, `torch.compile` | "profiling across host-device boundaries" |
+| Step | What it does | Concepts |
+|---|---|---|
+| 01_onnx | Hand-export Whisper encoder; PyTorch vs ORT CPU/CUDA/TensorRT; full Whisper via Optimum | `torch.onnx.export`, dynamic axes, execution providers, IO binding, fp16 parity, TRT cold start, TensorRT fp16 + optimization profiles + engine cache |
+| 02_vllm | vLLM server + streaming load test; HF `generate` vs vLLM | TTFT/TPOT, continuous batching, PagedAttention, prefix caching, chunked prefill |
+| 03_batching | A dynamic batcher from scratch (asyncio) under Poisson load | latency vs throughput, queueing collapse, `max_wait` tuning |
+| 04_voice_agent | WebSocket voice agent: Whisper (PyTorch fp16 by default, ONNX optional) → vLLM → Kokoro TTS, clause-level chunking | time-to-first-audio, streaming I/O, stage overlap |
+| 05_profiling | PyTorch Profiler + Perfetto trace, Nsight Systems | GPU idle gaps, kernel launch overhead, H2D copies, `torch.compile` |
 
 ## Hardware
 
 - **NVIDIA GPU (recommended):** any 16–24 GB card (T4, L4, A10G, RTX 3090/4090). A rented cloud GPU
-  works fine (RunPod, Lambda, Modal, or a Baseten account), at roughly $0.40–1/hr for an L4/A10.
-- **Mac / CPU only:** steps 01 (CPU provider) and 03 work. vLLM needs CUDA (or ROCm).
+  works fine (RunPod, Lambda, Modal), at roughly $0.40–1/hr for an L4/A10.
+- **Mac / CPU only:** steps 01 (CPU/CoreML) and 03 run fully; step 04 runs with a local OpenAI-compatible LLM
+  such as Ollama via `LLM_BASE`/`LLM_MODEL`. vLLM needs CUDA (or ROCm).
 
 ## Setup
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install vllm                       # pulls a CUDA build of torch
-pip install -r requirements.txt
+pip install -r requirements.txt        # Linux + NVIDIA GPU (pins vllm==0.34.0)
+# pip install -r requirements-mac.txt  # macOS / Apple silicon instead (no vLLM)
 mkdir -p artifacts
 ```
 
@@ -69,7 +70,7 @@ python -c "import onnxruntime as ort; print(ort.get_available_providers())"   # 
 ```
 `requirements.txt` itself never installs the CPU package. Do this once on a fresh Colab runtime (it comes
 preinstalled), and again after every `pip install -r requirements-tts.txt`, which brings it back.
-The Docker image does this step for you.
+The Docker image does this step automatically.
 
 **2. TensorRT libraries on the loader path.** `tensorrt-cu13` puts `libnvinfer.so.10` in
 `site-packages/tensorrt_libs`, which the dynamic loader does not search. Set `LD_LIBRARY_PATH` before Python
@@ -92,7 +93,7 @@ pip install -r requirements-tts.txt
 wget -P artifacts https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
 wget -P artifacts https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
 ```
-Without these files the agent still runs and emits silence, so you can measure STT and LLM latency alone.
+Without these files the agent still runs and emits silence, so STT and LLM latency can be measured alone.
 
 ## Run it
 
@@ -124,25 +125,29 @@ python 05_profiling/profile_encoder.py --batch 8
 python 05_profiling/profile_encoder.py --batch 8 --compile
 ```
 
-Record a `sample.wav` of yourself asking a question (any sample rate; it is resampled).
+`sample.wav` is any short recorded question (any sample rate; it is resampled).
 
-## Experiments to do (and keep notes on: these become your interview stories)
+## Further experiments
 
-1. **ONNX:** At batch 1 vs 16, is ORT-CUDA faster than torch? How long does the TensorRT EP take to
-   build its engine, and how would you hide that cold start in production?
-2. **fp16 parity:** What `max_abs_err` do you see, and does it change the transcript?
-3. **vLLM knobs:** Sweep `--max-num-seqs` (8/32/128) and toggle `--enable-chunked-prefill`. Plot TTFT p99
-   against concurrency. Where does the knee happen, and why?
-4. **Prefix caching:** Turn it off and compare TTFT. The system prompt is shared, so it should matter.
-5. **Batcher:** Find the offered load where `batch<=1` collapses. Derive it on paper first:
-   capacity = 1 / (fixed + per_item).
-6. **Voice agent:** Break down time-to-first-audio into STT, LLM TTFT and first TTS sentence.
-   Which stage would you attack first? Try `whisper-base` vs `whisper-small`, and splitting on commas
-   so the first TTS chunk is shorter.
-7. **Profiling:** Compare traces at batch 1 vs 16. At batch 1 you should see GPU idle gaps (CPU-bound
-   launch overhead). Does `--compile` close them?
+1. **ONNX vs PyTorch at batch 8:** ORT CUDA vs TensorRT vs torch, TensorRT engine build time, and hiding the
+   cold start with the engine cache
+   → see [RESULTS.md](RESULTS.md#step-01-whisper-encoder-pytorch-vs-onnx-runtime-vs-tensorrt).
+   Open: the same comparison at batch 1 vs 16.
+2. **fp16 parity:** max absolute/relative error and cosine similarity vs PyTorch
+   → see [RESULTS.md](RESULTS.md#step-01-whisper-encoder-pytorch-vs-onnx-runtime-vs-tensorrt).
+   Open: whether fp16 changes the transcript.
+3. **vLLM knobs (open):** sweep `--max-num-seqs` (8/32/128) and toggle `--enable-chunked-prefill`, plotting
+   TTFT p99 against concurrency, to see how the knee (16–32 at the defaults) moves and why.
+4. **Prefix caching (open):** turn it off and compare TTFT. The system prompt is shared, so it should matter.
+5. **Batcher collapse point:** the offered load where `batch<=1` collapses, derived on paper first as
+   capacity = 1 / (fixed + per_item) → see [RESULTS.md](RESULTS.md#03-dynamic-batcher-under-poisson-load).
+6. **Voice agent latency breakdown:** time to first audio split into STT, LLM time to the first chunk and
+   first-chunk TTS, with clause-level chunking → see [RESULTS.md](RESULTS.md#step-04-voice-agent-on-a-t4).
+   Open: `whisper-base` vs `whisper-small`.
+7. **Profiling (open):** compare traces at batch 1 vs 16. At batch 1, GPU idle gaps (CPU-bound launch
+   overhead) are expected; does `--compile` (torch.compile) close them?
 
-## Stretch goals (closest to the actual job)
+## Stretch goals
 
 - **Streaming STT:** feed audio in 0.5 s chunks with VAD (silero-vad) and emit partial transcripts,
   instead of one utterance per message.
@@ -151,7 +156,6 @@ Record a `sample.wav` of yourself asking a question (any sample rate; it is resa
 - **Barge-in:** cancel LLM and TTS when the user starts talking again.
 - **Serve TTS on vLLM:** recent TTS models such as Qwen3-TTS and Orpheus are LLM-based, so their
   token generation can run on vLLM.
-- **Containerize:** write a Dockerfile, deploy to Kubernetes or a Baseten Truss, and add a
-  `/metrics` endpoint with latency histograms (Prometheus).
-- **Write it up:** post a short blog or README with your latency tables. That doubles as a portfolio
-  piece for the application.
+- **Deploy:** run the Dockerfile on Kubernetes and add a `/metrics` endpoint with Prometheus latency histograms.
+- **Separate GPUs or NVIDIA MPS for TTS vs vLLM** (see the
+  [GPU contention results](RESULTS.md#step-04-voice-agent-on-a-t4)).
