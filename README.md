@@ -1,0 +1,96 @@
+# voice-inference-lab
+
+A hands-on path through GPU inference for voice AI: **ONNX Runtime**, **vLLM**,
+**dynamic batching**, a **streaming STT → LLM → TTS agent**, and **GPU profiling**.
+Every step measures **p50/p95/p99**, because tail latency is what matters in real-time voice.
+
+| Step | What you build | What you learn | JD line it maps to |
+|---|---|---|---|
+| 01_onnx | Hand-export Whisper encoder; PyTorch vs ORT CPU/CUDA/TensorRT; full Whisper via Optimum | `torch.onnx.export`, dynamic axes, execution providers, IO binding, fp16 parity, TRT cold start | "model-serving runtimes (vLLM, TensorRT, ONNX)" |
+| 02_vllm | vLLM server + streaming load test; HF `generate` vs vLLM | TTFT/TPOT, continuous batching, PagedAttention, prefix caching, chunked prefill | "reduce end-to-end and tail latency, increase throughput" |
+| 03_batching | A dynamic batcher from scratch (asyncio) under Poisson load | latency vs throughput, queueing collapse, `max_wait` tuning | "dynamic batching, async scheduling" |
+| 04_voice_agent | WebSocket voice agent: ONNX Whisper → vLLM → Kokoro TTS, sentence-level pipelining | time-to-first-audio, streaming I/O, stage overlap | "orchestrate STT, TTS, and agent components with streaming I/O" |
+| 05_profiling | PyTorch Profiler + Perfetto trace, Nsight Systems | GPU idle gaps, kernel launch overhead, H2D copies, `torch.compile` | "profiling across host-device boundaries" |
+
+## Hardware
+
+- **NVIDIA GPU (recommended):** any 16–24 GB card (T4, L4, A10G, RTX 3090/4090). A rented cloud GPU
+  works fine (RunPod, Lambda, Modal, or a Baseten account), at roughly $0.40–1/hr for an L4/A10.
+- **Mac / CPU only:** steps 01 (CPU provider) and 03 work. vLLM needs CUDA (or ROCm).
+
+## Setup
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install vllm                       # pulls a CUDA build of torch
+pip install -r requirements.txt
+mkdir -p artifacts
+```
+
+Optional TTS model for step 4 (Kokoro, about 300 MB):
+```bash
+wget -P artifacts https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
+wget -P artifacts https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+```
+Without these files the agent still runs and emits silence, so you can measure STT and LLM latency alone.
+
+## Run it
+
+Every command below also has a `make` target (`make help`). Measured numbers are in [RESULTS.md](RESULTS.md).
+
+```bash
+# 1. ONNX
+python 01_onnx/export_whisper_encoder.py --model openai/whisper-small
+python 01_onnx/export_whisper_encoder.py --model openai/whisper-small --fp16 --batch 8
+python 01_onnx/export_whisper_encoder.py --coreml CPUAndGPU          # macOS: CoreML EP
+python 01_onnx/bench_whisper_e2e.py --audio sample.wav
+
+# 2. vLLM
+bash 02_vllm/serve.sh                                  # terminal A
+python 02_vllm/load_test.py --concurrency 1 4 16 64    # terminal B
+python 02_vllm/hf_vs_vllm_offline.py                   # stop the server first
+
+# 3. Dynamic batching (runs on CPU too)
+python 03_batching/dynamic_batcher.py --rps 150
+python 03_batching/dynamic_batcher.py --rps 50 --onnx artifacts/whisper-small-encoder.onnx   # GPU; on Mac CPU use --rps 0.8 (~1 s/item)
+
+# 4. Voice agent (keep serve.sh running)
+uvicorn 04_voice_agent.server:app --port 9000
+python 04_voice_agent/client.py sample.wav --turns 10
+
+# 5. Profiling
+python 05_profiling/profile_encoder.py --batch 8
+python 05_profiling/profile_encoder.py --batch 8 --compile
+```
+
+Record a `sample.wav` of yourself asking a question (any sample rate; it is resampled).
+
+## Experiments to do (and keep notes on: these become your interview stories)
+
+1. **ONNX:** At batch 1 vs 16, is ORT-CUDA faster than torch? How long does the TensorRT EP take to
+   build its engine, and how would you hide that cold start in production?
+2. **fp16 parity:** What `max_abs_err` do you see, and does it change the transcript?
+3. **vLLM knobs:** Sweep `--max-num-seqs` (8/32/128) and toggle `--enable-chunked-prefill`. Plot TTFT p99
+   against concurrency. Where does the knee happen, and why?
+4. **Prefix caching:** Turn it off and compare TTFT. The system prompt is shared, so it should matter.
+5. **Batcher:** Find the offered load where `batch<=1` collapses. Derive it on paper first:
+   capacity = 1 / (fixed + per_item).
+6. **Voice agent:** Break down time-to-first-audio into STT, LLM TTFT and first TTS sentence.
+   Which stage would you attack first? Try `whisper-base` vs `whisper-small`, and splitting on commas
+   so the first TTS chunk is shorter.
+7. **Profiling:** Compare traces at batch 1 vs 16. At batch 1 you should see GPU idle gaps (CPU-bound
+   launch overhead). Does `--compile` close them?
+
+## Stretch goals (closest to the actual job)
+
+- **Streaming STT:** feed audio in 0.5 s chunks with VAD (silero-vad) and emit partial transcripts,
+  instead of one utterance per message.
+- **Batch STT across callers:** put `DynamicBatcher` from step 3 in front of the encoder in step 4,
+  then load-test with 20 simulated concurrent callers.
+- **Barge-in:** cancel LLM and TTS when the user starts talking again.
+- **Serve TTS on vLLM:** recent TTS models such as Qwen3-TTS and Orpheus are LLM-based, so their
+  token generation can run on vLLM.
+- **Containerize:** write a Dockerfile, deploy to Kubernetes or a Baseten Truss, and add a
+  `/metrics` endpoint with latency histograms (Prometheus).
+- **Write it up:** post a short blog or README with your latency tables. That doubles as a portfolio
+  piece for the application.

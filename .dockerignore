@@ -1,0 +1,11 @@
+.venv/
+venv/
+artifacts/
+.git/
+**/__pycache__/
+*.pyc
+*.wav
+*.onnx
+*.onnx.data
+.env
+.DS_Store

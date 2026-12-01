@@ -1,0 +1,16 @@
+# Linux + NVIDIA GPU (CUDA 12.x). Install vLLM first: it pins a matching torch.
+vllm
+transformers
+optimum[onnxruntime-gpu]   # on CPU-only / Mac use: optimum[onnxruntime]
+onnx
+onnxscript                 # torch>=2.9 torch.onnx.export defaults to the dynamo exporter, which needs it
+numpy
+httpx
+openai
+fastapi
+uvicorn[standard]
+websockets
+soundfile
+librosa
+kokoro-onnx                # optional TTS for step 4
+# tensorrt                 # optional: enables TensorrtExecutionProvider in step 1a

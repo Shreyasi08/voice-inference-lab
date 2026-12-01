@@ -1,0 +1,16 @@
+# macOS / Apple silicon: no CUDA, no vLLM. Covers steps 01 (CPU/CoreML), 03, and 04 with a remote/local OpenAI-compatible LLM.
+torch
+transformers
+optimum[onnxruntime]
+onnx
+onnxscript
+onnxruntime
+numpy
+httpx
+openai
+fastapi
+uvicorn[standard]
+websockets
+soundfile
+librosa
+kokoro-onnx

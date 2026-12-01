@@ -1,0 +1,15 @@
+artifacts/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+*.wav
+*.onnx
+*.onnx.data
+*.bin
+*.nsys-rep
+*.qdrep
+trace.json
+.DS_Store
+.ipynb_checkpoints/
