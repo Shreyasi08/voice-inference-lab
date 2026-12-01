@@ -1,4 +1,4 @@
-# voice-inference-lab
+# Voice-inference-lab
 
 A hands-on path through GPU inference for voice AI: **ONNX Runtime**, **vLLM**,
 **dynamic batching**, a **streaming STT → LLM → TTS agent**, and **GPU profiling**.
